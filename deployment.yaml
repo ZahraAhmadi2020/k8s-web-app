@@ -1,0 +1,74 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web-app
+  labels:
+    app: web-app
+spec:
+  replicas: 4  # Base replicas from load test; HPA will adjust for daily cycle.
+  strategy:
+    type: RollingUpdate  # Ensures zero-downtime updates.
+    rollingUpdate:
+      maxSurge: 1  # Allow 1 extra pod during update to avoid overload.
+      maxUnavailable: 1  # At least 3 pods always available for HA.
+  selector:
+    matchLabels:
+      app: web-app
+  template:
+    metadata:
+      labels:
+        app: web-app
+    spec:
+      affinity:
+        podAntiAffinity:  # Spread pods across zones for fault tolerance (3 zones).
+          preferredDuringSchedulingIgnoredDuringExecution:  # Soft affinity: prefer but don't fail if not possible.
+          - weight: 100  # High priority for scheduler to spread pods.
+            podAffinityTerm:
+              labelSelector:
+                matchLabels:
+                  app: web-app
+              topologyKey: topology.kubernetes.io/zone  # Assumes nodes labeled by zone.
+      containers:
+      - name: web-app
+        image: nginx:latest  # Placeholder; replace with actual app image.
+        resources:
+          requests:  # Minimal for steady state to optimize cluster usage.
+            cpu: "100m"  # 0.1 CPU for steady load.
+            memory: "128Mi"  # Steady RAM usage.
+          limits:  # Higher for init CPU burst; prevent OOM or overconsumption.
+            cpu: "500m"  # Allow burst for first requests.
+            memory: "256Mi"  # Double requests for safety.
+        readinessProbe:  # Ensure pod only receives traffic after init (5-10s).
+          httpGet:
+            path: /  # Assume basic health check; replace if app has specific endpoint.
+            port: 80
+          initialDelaySeconds: 10  # Cover init time.
+          periodSeconds: 5
+          timeoutSeconds: 3
+          successThreshold: 1
+          failureThreshold: 3
+        livenessProbe:  # Restart pod if it becomes unresponsive.
+          httpGet:
+            path: /
+            port: 80
+          initialDelaySeconds: 15  # Start after readiness.
+          periodSeconds: 10
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: web-app-hpa
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: web-app
+  minReplicas: 2  # Save resources at night; still HA with anti-affinity.
+  maxReplicas: 6  # Buffer for unexpected peaks beyond 4.
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 70  # Scale up proactively before hitting 100%.
